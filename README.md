@@ -6,9 +6,9 @@ PROJECT L6 is an experimental compatibility runtime. It loads a console build of
 **Project L6**, and runs its renderer on a Windows PC through Vulkan. It ships no game files, no keys and no
 protection workarounds: you need your own legally obtained copy of the title.
 
-> **Status: research, not playable.** The title boots, reaches its first cutscene and draws a recognisable picture
-> at about one frame per second on the test machine. Some surfaces are still wrong, and memory use is about twice
-> the target.
+> **Status: research, not playable.** The title boots, reaches its first cutscene and draws its scenes
+> at about one frame per second on the test machine, but the picture is still far from correct: skin and much of the
+> ground and other surfaces render black, and memory use is about twice the target.
 
 ## Contents
 
@@ -31,7 +31,7 @@ protection workarounds: you need your own legally obtained copy of the title.
 |---|---|---|
 | System memory | a **16 GB RAM** machine (budget: about 12 GB for the process, the rest for Windows) | ~28-30 GB working set, ~30-32 GB committed |
 | Video memory | an **8 GB** card, within the driver's budget (~7 GB usable) | ~6.7 GB used of a 6.9 GB budget; ~3.5 GB of it is the driver's own |
-| Picture | the console's lower-resolution profile: 1280x720 internal, 1920x1080 output | correct for most of the scene; see [Known problems](#known-problems) |
+| Picture | the console's lower-resolution profile: 1280x720 internal, 1920x1080 output | partly correct: geometry, sky, lights and clothing render; skin, much of the ground and other surfaces are black (see [Known problems](#known-problems)) |
 | Speed | first **10 fps**, then a stable **30 fps** | ~0.7-1.5 fps in the first cutscene (1.25-1.4 s per frame) |
 
 The order of work is fixed: a correct picture first (no skipped draws, no skipped shaders, no placeholder colours
@@ -46,7 +46,8 @@ Works:
 
 - The executable loads, the console graphics interface runs on Vulkan, and the title reaches its first cutscene and
   runs it for 15 minutes and more without a crash in the standard test configuration.
-- Geometry, sky, fog, city lights, clothing and hair textures, text and subtitles render correctly.
+- Geometry, sky, fog, city lights, clothing and hair textures, text and subtitles are drawn. Many other surfaces are
+  not: see below.
 - The shader translator handles every shader the title uses in the first scenes, including exact emulation of
   64-lane waves on GPUs with 32-lane subgroups.
 - The title's upscaler is replaced by DLSS through an optional, locally built bridge (see [DLSS](#dlss)).
@@ -54,14 +55,17 @@ Works:
   entries in the last measured run); the scene starts about 2.5 minutes after launch.
 - CPU-side command submission costs ~100 ms per frame (down from ~1.9 s).
 
-In progress (cause measured, fix under test):
+Not working yet (being investigated):
 
-- **Black skin.** Cause found: streamed textures whose data was already in the title's memory waited forever in the
-  upload queue, because the upload pass always restarted at the same place. Also, some textures the title still binds
-  were dropped after the title released them.
-  - The first part is fixed and measured: 0 skin textures left un-uploaded, against 1965 never-uploaded textures
-    (2.3 GB) before.
-  - The second part is being fixed.
+- **Black skin, and black ground and other surfaces.** In night scenes most of the picture is dark, and exposed
+  skin is black in every scene. Two causes are measured so far:
+  - Streamed textures whose data is already in the title's memory are never uploaded, because the upload pass
+    always restarts at the same place. A fair upload order fixed the skin textures in the measurements, but it made
+    the title freeze in two runs out of two, so it is off until the freeze is understood.
+  - When the title places a new texture in a memory range it released, the texture it still binds is dropped. A
+    first fix (not yet in this repository) covers only part of these cases; skin is still black with it.
+- **Wrong light colour on some surfaces:** a bright magenta band appears on the ground and on nearby objects in
+  some night shots.
 
 ## Where the time and the memory go
 
@@ -107,7 +111,8 @@ and the memory report in the log).
 
 ## Known problems
 
-- Black skin and some black ground surfaces (see [Current state](#current-state); being fixed).
+- Black skin, black ground and other black surfaces (see [Current state](#current-state)); a magenta band on some
+  surfaces at night.
 - Local lights are visible but do not light the surfaces around them.
 - Block-shaped artefacts on some characters and objects.
 - 3D (volume) textures are not uploaded yet.

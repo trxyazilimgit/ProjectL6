@@ -7,8 +7,8 @@ derlemesini yükler ve görüntü motorunu Windows PC'de Vulkan üzerinden çal�
 koruma aşma yöntemi içermez: oyunun yasal yollarla edinilmiş kendi kopyanız gerekir.
 
 > **Durum: araştırma aşamasında, oynanabilir değil.** Oyun açılıyor, ilk ara sahnesine ulaşıyor ve test makinesinde
-> saniyede yaklaşık bir karede tanınabilir bir görüntü çiziyor. Bazı yüzeyler hâlâ yanlış; bellek kullanımı hedefin
-> yaklaşık iki katı.
+> sahneleri saniyede yaklaşık bir karede çiziyor, ama görüntü doğru olmaktan hâlâ uzak: ten, zeminin büyük kısmı ve
+> başka yüzeyler siyah çıkıyor; bellek kullanımı hedefin yaklaşık iki katı.
 
 ## İçindekiler
 
@@ -31,7 +31,7 @@ koruma aşma yöntemi içermez: oyunun yasal yollarla edinilmiş kendi kopyanız
 |---|---|---|
 | Sistem belleği | **16 GB RAM**'li bir makine (bütçe: süreç için ~12 GB, kalanı Windows'a) | ~28-30 GB çalışma kümesi, ~30-32 GB ayrılmış |
 | Ekran kartı belleği | **8 GB**'lık bir kart, sürücü bütçesi içinde (~7 GB kullanılabilir) | 6,9 GB bütçenin ~6,7 GB'ı kullanılıyor; ~3,5 GB'ı sürücünün kendisinin |
-| Görüntü | konsolun düşük çözünürlüklü profili: 1280x720 iç çözünürlük, 1920x1080 çıkış | sahnenin büyük bölümünde doğru; bkz. [Bilinen sorunlar](#bilinen-sorunlar) |
+| Görüntü | konsolun düşük çözünürlüklü profili: 1280x720 iç çözünürlük, 1920x1080 çıkış | kısmen doğru: geometri, gökyüzü, ışıklar ve giysiler çiziliyor; ten, zeminin büyük kısmı ve başka yüzeyler siyah (bkz. [Bilinen sorunlar](#bilinen-sorunlar)) |
 | Hız | önce **10 fps**, sonra kararlı **30 fps** | ilk ara sahnede ~0,7-1,5 fps (kare başına 1,25-1,4 sn) |
 
 Çalışma sırası sabittir: önce doğru görüntü (atlanan çizim yok, atlanan shader yok, düzeltme diye sunulan yer tutucu
@@ -46,7 +46,8 @@ yalnızca ölçüm içindir; tasarım sınırı 16 GB'lık bir makinedir.
 
 - Çalıştırılabilir dosya yükleniyor, konsol grafik arayüzü Vulkan üzerinde çalışıyor. Oyun ilk ara sahnesine
   ulaşıyor ve standart test yapılandırmasında 15 dakika ve daha uzun süre çökmeden ilerliyor.
-- Geometri, gökyüzü, sis, şehir ışıkları, giysi ve saç dokuları, yazılar ve altyazılar doğru çiziliyor.
+- Geometri, gökyüzü, sis, şehir ışıkları, giysi ve saç dokuları, yazılar ve altyazılar çiziliyor. Başka birçok
+  yüzey çizilmiyor: aşağıya bakın.
 - Shader çevirici, oyunun ilk sahnelerde kullandığı her shader'ı işliyor. 32 şeritli alt gruplara sahip ekran
   kartlarında 64 şeritli dalgaların birebir öykünmesi de buna dahil.
 - Oyunun kendi ölçekleyicisinin yerine, isteğe bağlı ve yerelde derlenen bir köprü üzerinden DLSS kullanılıyor (bkz.
@@ -55,14 +56,17 @@ yalnızca ölçüm içindir; tasarım sınırı 16 GB'lık bir makinedir.
   yükleniyor (son ölçülen açılışta 1912 kayıttan 1912'si); sahne açılıştan ~2,5 dakika sonra başlıyor.
 - İşlemci tarafında komut gönderimi kare başına ~100 ms (önceden ~1,9 sn).
 
-Üzerinde çalışılan (neden ölçüldü, düzeltme sınanıyor):
+Henüz çalışmayanlar (inceleniyor):
 
-- **Siyah ten.** Neden bulundu: verisi oyunun belleğinde hazır olan akış dokuları aktarma kuyruğunda hiç sıra
-  bulamıyordu, çünkü aktarma geçişi her seferinde aynı yerden başlıyordu. Ayrıca oyunun hâlâ kullandığı bazı dokular,
-  oyun onları serbest bıraktıktan sonra atılıyordu.
-  - İlk kısım düzeltildi ve ölçüldü: aktarılmamış ten dokusu kalmadı (0). Önceden 1965 doku (2,3 GB) hiç
-    aktarılmamıştı.
-  - İkinci kısım düzeltiliyor.
+- **Siyah ten; siyah zemin ve başka yüzeyler.** Gece sahnelerinde görüntünün çoğu karanlık, açıktaki ten her sahnede
+  siyah. Şimdiye kadar iki neden ölçüldü:
+  - Verisi oyunun belleğinde hazır olan akış dokuları ekran kartına hiç aktarılmıyor, çünkü aktarma geçişi her
+    seferinde aynı yerden başlıyor. Adil bir aktarma sırası ölçümlerde ten dokularını düzeltti, ama iki açılışın
+    ikisinde de oyunu dondurdu; donma anlaşılana kadar kapalı.
+  - Oyun serbest bıraktığı bir bellek aralığına yeni bir doku koyduğunda, hâlâ kullandığı doku atılıyor. İlk düzeltme
+    (henüz bu depoda değil) bu durumların yalnızca bir kısmını kapsıyor; ten onunla da siyah.
+- **Bazı yüzeylerde yanlış ışık rengi:** bazı gece çekimlerinde zeminde ve yakındaki nesnelerde parlak bir eflatun
+  bant çıkıyor.
 
 ## Zaman ve bellek nereye gidiyor
 
@@ -108,7 +112,8 @@ Rakamlar, ilk ara sahnedeki standart test açılışından ve çalışma zamanı
 
 ## Bilinen sorunlar
 
-- Siyah ten ve bazı siyah zemin yüzeyleri (bkz. [Şu anki durum](#şu-anki-durum); düzeltiliyor).
+- Siyah ten, siyah zemin ve başka siyah yüzeyler (bkz. [Şu anki durum](#şu-anki-durum)); gece bazı yüzeylerde
+  eflatun bir bant.
 - Yerel ışıklar görünüyor ama çevrelerindeki yüzeyleri aydınlatmıyor.
 - Bazı karakter ve nesnelerde blok biçimli bozulmalar.
 - 3B (hacim) dokular henüz ekran kartına aktarılmıyor.
