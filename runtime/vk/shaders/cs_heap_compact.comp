@@ -1,0 +1,311 @@
+#version 460
+// A native stand-in for lib_cs_03141 (twin lib_cs_03093): the planning pass of the title's GPU heap compaction, whose
+// copies lib_cs_03146 (twin 03117) then runs through ExecuteIndirect. Used in place of the translated module
+// (d3d12/vk/device_vk.cpp, PROJECTL6_CS_03141_NATIVE; default on).
+//
+// Why: the translated module (wave64 emulated on 32-wide subgroups, "structured" plan with per-wave mini-schedulers)
+// never finishes once either of its two wave-divergent list walks runs. An offline replay on an RTX 4060 (Vulkan,
+// the module from shaders/spirv/lib, synthetic heaps) times out with a one-block heap, a forward-only and a
+// backward-only walk, and runs in 0.2 ms with both walks off. The GCN program finishes on all of these (it walks at
+// most to the end bound). That is the device loss of Series S/X runs 36-39 after the first 03138 -> 03141 -> 03146
+// chain; PROJECTL6_SKIP_CS=lib_cs_03141 (run 40) had none.
+//
+// What the GCN program does (disasm lib_cs_03141.s; s5 = a 32-bit VA of a table of V#s): +0x00 the heap (raw
+// buffer), +0x20 the ExecuteIndirect arguments, +0x40 the copy records, +0x60 a constant buffer:
+//   +0x0c shift, +0x10 extra, +0x14 tag size H, +0x18 first block (FS), +0x1c last block's footer (FE), +0x20 cap.
+// A block is header word | payload (size << shift bytes) | footer word, each tag H bytes; size = word & 0xffffff,
+// bit 31 = in use, bits 24..30 a counter.
+//   1. wave 0 walks forward from FS (header) while the next header is <= FE (unsigned), 64 blocks a round, and keeps
+//      free blocks with size > 1 (word & 0xfffffe > 1): footer position and header word, up to cap; a round ends
+//      the walk when it ran out of blocks or the count reached cap. Wave 1 walks backward from FE (footer) while the
+//      previous footer is >= FS (signed) and keeps blocks in use: header position and word, up to cap.
+//   2. Each kept block in use (index order) takes the first kept free block before it that fits size + extra: the
+//      free block's header word is updated (counter + 1; whole when fewer than 3 units would remain), a new header
+//      and footer are stored at the free block's end ({word, 0x10ca7e0} / {word, 0xf0070000}), and a record
+//      {old payload, new payload} is appended at +0x40.
+//   3. The updated free headers are stored at their footer positions, the kept blocks' headers stored back, then
+//      each free block's header copied to its start; the record count goes to +0x20 as {count, 1, 1}.
+// On the console the two waves and the lanes race for free blocks through an LDS compare-and-swap; one invocation
+// here runs each wave's lanes in lockstep order, wave 0 before wave 1, which is one of the console's possible orders
+// (within a wave the lowest fitting lane wins each round). Every access goes through the V#'s range as the
+// GCN program's (raw, OOB_SELECT 3, NUM_RECORDS * max(stride, 1)): reads out of range are 0, writes dropped.
+// Time guard (HEAP_COMPACT_CLOCK, the default build; the device's shaderDeviceClock): the walks end after
+// kBudgetNs of real time and the dispatch then changes nothing (no header written, args {0, 1, 1}: no moves, a
+// plan the console can also make). Run 43 lost the device inside this module (NV checkpoint "dispatch indirect of
+// lib/lib_cs_03141") with inputs that replay offline in 1-40 ms (one free block over 0x15e3f8 bytes; FE unread,
+// random payloads, V# sizes 0 and 4 GiB): each access in the game goes through the window's page table to title
+// memory imported from the host, and whatever makes that slow, the module now stops in a bounded time.
+// Each walk stops after kMaxSteps blocks (treated as its end), so a corrupt or zero heap cannot hang the GPU: one
+// invocation takes about 1-2 us a block (dependent reads through the window table), and 1 << 20 blocks for both
+// walks together could pass the 2 s TDR limit (run 42 lost the device in this chain). A shorter walk only plans
+// fewer moves: its blocks are still a prefix (forward) or suffix (backward) of the heap.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#ifdef HEAP_COMPACT_CLOCK
+#extension GL_EXT_shader_realtime_clock : require
+#endif
+layout(local_size_x = 1) in;
+layout(push_constant) uniform UserData {
+    uint s[32];
+    uint heap_lo, heap_hi;
+    uint code_lo, code_hi;
+} pc;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint v[]; };
+
+const uint kMaxSteps = 1u << 16;  // per walk
+const uint64_t kBudgetNs = 100000000ul;  // 100 ms of the 2 s TDR limit
+
+bool g_abort = false;
+uint g_checks = 0u;
+#ifdef HEAP_COMPACT_CLOCK
+uint64_t g_start = 0ul;
+uint64_t now_ns() {
+    const uvec2 t = clockRealtime2x32EXT();
+    return uint64_t(t.x) | (uint64_t(t.y) << 32);
+}
+#endif
+// True once the walks have run out of time (checked every 32 blocks).
+bool out_of_time() {
+#ifdef HEAP_COMPACT_CLOCK
+    if (!g_abort && (++g_checks & 31u) == 0u && now_ns() - g_start > kBudgetNs) g_abort = true;
+#endif
+    return g_abort;
+}
+const uint kLdsWords = 16420u / 4u;
+shared uint lds[kLdsWords];
+
+uint64_t g_heap_base;
+uint64_t g_win_base, g_win_size, g_win_table;
+
+// The translated programs' address rule: the title window's page table first, the arena otherwise.
+uint64_t resolve(uint64_t va) {
+    const uint64_t d = va - g_win_base;
+    if (d < g_win_size) {
+        Words t = Words(g_win_table);
+        const uint i = uint(d >> 16) * 2u;
+        const uint64_t e = uint64_t(t.v[i]) | (uint64_t(t.v[i + 1u]) << 32);
+        if (e != 0ul) return e + va;
+    }
+    return g_heap_base + va;
+}
+uint mem_read(uint64_t va) { return Words(resolve(va)).v[0]; }
+void mem_write(uint64_t va, uint value) { Words(resolve(va)).v[0] = value; }
+
+struct VSharp { uint64_t base; uint bytes; };
+VSharp vsharp(uint table, uint at) {
+    const uint64_t t = uint64_t(table) + uint64_t(at);
+    const uint w0 = mem_read(t), w1 = mem_read(t + 4ul), w2 = mem_read(t + 8ul);
+    VSharp r;
+    r.base = uint64_t(w0) | (uint64_t(w1 & 0xffffu) << 32);
+    r.bytes = w2 * max((w1 >> 16) & 0x3fffu, 1u);  // s_mul_i32: 32 bits
+    return r;
+}
+uint buf_read(VSharp b, uint offset) { return offset < b.bytes ? mem_read(b.base + uint64_t(offset)) : 0u; }
+void buf_write(VSharp b, uint offset, uint value) {
+    if (offset < b.bytes) mem_write(b.base + uint64_t(offset), value);
+}
+
+uint lds_read(uint byte) { return byte < 16420u ? lds[byte >> 2] : 0u; }
+void lds_write(uint byte, uint value) { if (byte < 16420u) lds[byte >> 2] = value; }
+
+void main() {
+#ifdef HEAP_COMPACT_CLOCK
+    g_start = now_ns();
+#endif
+    g_heap_base = uint64_t(pc.heap_lo) | (uint64_t(pc.heap_hi) << 32);
+    {
+        Words h = Words(g_heap_base + 65504ul);
+        g_win_base = uint64_t(h.v[0]) | (uint64_t(h.v[1]) << 32);
+        g_win_size = uint64_t(h.v[2]) | (uint64_t(h.v[3]) << 32);
+        g_win_table = uint64_t(h.v[4]) | (uint64_t(h.v[5]) << 32);
+    }
+    for (uint i = 0u; i < kLdsWords; ++i) lds[i] = 0u;
+    const uint table = pc.s[5];
+    const VSharp heap = vsharp(table, 0x00u);
+    const VSharp args = vsharp(table, 0x20u);
+    const VSharp recs = vsharp(table, 0x40u);
+    const VSharp cb = vsharp(table, 0x60u);
+    const uint shift = buf_read(cb, 0x0cu) & 31u;
+    const uint extra = buf_read(cb, 0x10u);
+    const uint H = buf_read(cb, 0x14u);
+    const uint FS = buf_read(cb, 0x18u);
+    const uint FE = buf_read(cb, 0x1cu);
+    const uint cap = buf_read(cb, 0x20u);
+    // LDS as the GCN program lays it out: [0] free count, [4] used count, [8] record count, free blocks' footer
+    // positions at 12 + 4i and headers at 4108 + 4i, used blocks' header positions at 8204 + 4i and headers at
+    // 12300 + 4i.
+    uint steps = 0u;
+
+    // 1a. Forward (wave 0).
+    {
+        uint p = FS;
+        uint h = buf_read(heap, FS & ~3u);
+        uint n = p + H + ((h & 0xffffffu) << shift);
+        if (FS != 0xffffffffu) {
+            for (;;) {
+                const uint base = lds_read(0u);
+                uint valid = 0u;
+                bool last_gone = false;  // lane 63's position is -1 (no block, or kept past the cap)
+                for (uint lane = 0u; lane < 64u; ++lane) {
+                    if (lane > 0u) {
+                        const uint q = n + H;
+                        if (FE < q || ++steps > kMaxSteps || out_of_time()) { last_gone = true; break; }
+                        h = buf_read(heap, q & ~3u);
+                        p = q;
+                        n = q + H + ((h & 0xffffffu) << shift);
+                    }
+                    const bool keep = int(h) >= 0 && p != 0xffffffffu && (h & 0xfffffeu) > 1u;
+                    bool gone = p == 0xffffffffu;
+                    if (keep) {
+                        const uint idx = base + valid;
+                        ++valid;
+                        if (idx < cap) {
+                            lds_write(12u + 4u * idx, n);
+                            lds_write(4108u + 4u * idx, h);
+                        } else {
+                            gone = true;
+                        }
+                    }
+                    if (lane == 63u) last_gone = gone;
+                }
+                const uint count = base + valid;
+                lds_write(0u, count);
+                if (last_gone) break;
+                const uint q = H + n;
+                if (FE < q || count >= cap || ++steps > kMaxSteps || out_of_time()) break;
+                h = buf_read(heap, q & ~3u);
+                p = q;
+                n = q + H + ((h & 0xffffffu) << shift);
+            }
+        }
+    }
+    // 1b. Backward (wave 1).
+    steps = 0u;
+    {
+        uint q = FE;  // footer position
+        uint h = buf_read(heap, FE & ~3u);
+        uint m = q - H - ((h & 0xffffffu) << shift);  // header position
+        if (FE != 0xffffffffu) {
+            for (;;) {
+                const uint base = lds_read(4u);
+                uint valid = 0u;
+                bool last_gone = false;
+                for (uint lane = 0u; lane < 64u; ++lane) {
+                    if (lane > 0u) {
+                        const uint r = m - H;
+                        if (int(r) < int(FS) || ++steps > kMaxSteps || out_of_time()) { last_gone = true; break; }
+                        h = buf_read(heap, r & ~3u);
+                        q = r;
+                        m = r - ((h & 0xffffffu) << shift) - H;
+                    }
+                    const bool keep = int(h) < 0 && q != 0xffffffffu;
+                    bool gone = q == 0xffffffffu;
+                    if (keep) {
+                        const uint idx = base + valid;
+                        ++valid;
+                        if (idx < cap) {
+                            lds_write(8204u + 4u * idx, m);
+                            lds_write(12300u + 4u * idx, h);
+                        } else {
+                            gone = true;
+                        }
+                    }
+                    if (lane == 63u) last_gone = gone;
+                }
+                const uint count = base + valid;
+                lds_write(4u, count);
+                if (last_gone) break;
+                const uint r = m - H;
+                if (int(FS) > int(r) || count >= cap || ++steps > kMaxSteps || out_of_time()) break;
+                h = buf_read(heap, r & ~3u);
+                q = r;
+                m = r - H - ((h & 0xffffffu) << shift);
+            }
+        }
+    }
+    if (g_abort) {  // out of time: no moves, nothing written but the arguments
+        buf_write(args, 0u, 0u);
+        buf_write(args, 4u, 1u);
+        buf_write(args, 8u, 1u);
+        return;
+    }
+    const uint free_count = min(lds_read(0u), cap);
+    const uint used_count = min(lds_read(4u), cap);
+    lds_write(0u, free_count);
+    lds_write(4u, used_count);
+
+    // 2. Placement, as one wave runs it: for each free block j, the wave's searching blocks in lane order (the
+    // lowest fitting lane wins each compare-and-swap round), then the winners' footers, then their headers (two
+    // vector stores; where a footer and the next block's header meet, the header is what stays). Passes of 128,
+    // wave 0 then wave 1 (one of the console's orders), records appended per wave in lane order.
+    for (uint start = 0u; start < used_count; start += 128u) {
+        for (uint wave = 0u; wave < 2u; ++wave) {
+            const uint first = start + 64u * wave;
+            if (first >= used_count) break;
+            const uint lanes = min(used_count - first, 64u);
+            uint m[64], size[64], dst[64], foot[64], word[64];
+            uint64_t searching = 0ul;
+            for (uint l = 0u; l < lanes; ++l) {
+                m[l] = lds_read(8204u + 4u * (first + l));
+                size[l] = lds_read(12300u + 4u * (first + l)) & 0xffffffu;
+                dst[l] = H + m[l];
+                searching |= 1ul << l;
+            }
+            for (uint j = 0u; j < free_count && searching != 0ul; ++j) {
+                const uint fend = lds_read(12u + 4u * j);
+                uint64_t won = 0ul;
+                for (uint l = 0u; l < lanes; ++l) {
+                    if ((searching >> l & 1ul) == 0ul) continue;
+                    if (fend >= m[l]) { searching &= ~(1ul << l); continue; }  // free blocks from here lie after it
+                    const uint hdr = lds_read(4108u + 4u * j);
+                    const uint fsize = int(hdr) >= 0 ? (hdr & 0xffffffu) : 0u;
+                    if (fsize < extra + size[l]) continue;  // try the next free block
+                    const uint counter = ((hdr & 0x7f000000u) + 0x1000000u) & 0x7f000000u;
+                    uint left = fsize - (extra + size[l]);
+                    const bool whole = left < 3u;
+                    uint flag = 0u;
+                    if (whole) { left = fsize; flag = 0x80000000u; size[l] = fsize; }
+                    lds_write(4108u + 4u * j, counter | flag | (left & 0xffffffu));
+                    foot[l] = whole ? fend : fend - (left << shift) - 2u * H;
+                    dst[l] = foot[l] - (size[l] << shift);
+                    word[l] = 0x80000000u | counter | size[l];
+                    won |= 1ul << l;
+                    searching &= ~(1ul << l);
+                }
+                for (uint l = 0u; l < lanes; ++l) {
+                    if ((won >> l & 1ul) == 0ul) continue;
+                    buf_write(heap, foot[l] & ~3u, word[l]);
+                    buf_write(heap, (foot[l] & ~3u) + 4u, 0xf0070000u);
+                }
+                for (uint l = 0u; l < lanes; ++l) {
+                    if ((won >> l & 1ul) == 0ul) continue;
+                    const uint head = (dst[l] - H) & ~3u;
+                    buf_write(heap, head, word[l]);
+                    buf_write(heap, head + 4u, 0x10ca7e0u);
+                }
+            }
+            for (uint l = 0u; l < lanes; ++l) {
+                const uint src = H + m[l];
+                if (dst[l] == src) continue;
+                const uint rec = lds_read(8u);
+                lds_write(8u, rec + 1u);
+                buf_write(recs, rec << 3, src);
+                buf_write(recs, (rec << 3) + 4u, dst[l]);
+            }
+        }
+    }
+
+    // 3. Headers back to the heap.
+    for (uint i = 0u; i < free_count; ++i)
+        buf_write(heap, lds_read(12u + 4u * i) & ~3u, lds_read(4108u + 4u * i));
+    for (uint i = 0u; i < used_count; ++i)
+        buf_write(heap, lds_read(8204u + 4u * i) & ~3u, lds_read(12300u + 4u * i));
+    for (uint i = 0u; i < free_count; ++i) {
+        const uint p = lds_read(12u + 4u * i);
+        const uint w = buf_read(heap, p & ~3u);
+        buf_write(heap, (p - H - ((w & 0xffffffu) << shift)) & ~3u, w);
+    }
+    buf_write(args, 0u, lds_read(8u));
+    buf_write(args, 4u, 1u);
+    buf_write(args, 8u, 1u);
+}

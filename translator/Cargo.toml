@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rdna2-decode",
+    "crates/rdna2-spirv",
+    "crates/llvm-mc",
+    "crates/rdna2-tablegen",
+    "crates/shader-library",
+    "crates/shader-recompiler",
+    "crates/pl6-panel",
+    "crates/pl6-env",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.85"
+
+[workspace.dependencies]
+pl6-env = { path = "crates/pl6-env" }
+rdna2-decode = { path = "crates/rdna2-decode" }
+llvm-mc = { path = "crates/llvm-mc" }
+rdna2-spirv = { path = "crates/rdna2-spirv" }
+shader-library = { path = "crates/shader-library" }
+
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+fancy-regex = "0.14"
+indexmap = "2"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+debug = "line-tables-only"

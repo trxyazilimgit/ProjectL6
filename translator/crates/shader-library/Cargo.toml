@@ -1,0 +1,15 @@
+[package]
+name = "shader-library"
+description = "Reads the pipeline library stored in the title's shader archive (port of tools/shader_library.py)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

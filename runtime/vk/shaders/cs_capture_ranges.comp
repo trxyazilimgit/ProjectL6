@@ -1,0 +1,55 @@
+#version 460
+// PROJECTL6_CS_CAPTURE merged format (format 2; d3d12/vk/device_vk.cpp console_cs_capture_merged, d3d12/com/d3d12_com.cpp
+// cs_merged_plan): recorded right before a captured dispatch (after the barriers the title put before it), and with
+// s[29] = 2 right after it. It copies the console VA ranges the runtime listed in the slot's header (the user-data
+// tables, the merged V# extents, an indirect dispatch's argument records) into the slot, as the GPU sees them at
+// that point of the queue. s[29] = 1 (after a barrier) marks the slot done. One workgroup a range.
+// s[24..25]: the slot's device address; s[26]: the arena's size (console VAs below 4 GiB are arena offsets; above,
+// the title window's page table resolves them: a page not imported reads the window's scratch page; 0 when neither).
+// Slot: +0 done mark, +4 range count, +8 the after copy's offset from the data, +0x10 heap_base, +0x18 code_base,
+// +0x100 the ranges (16 bytes each: u64 VA, u32 bytes, u32 offset from the data), +0x1000 the data.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256) in;
+layout(push_constant) uniform UserData {
+    uint s[32];
+    uint64_t heap_base;
+    uint64_t code_base;
+} pc;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Quads { uint64_t v[]; };
+
+const uint64_t kWindowHeader = 65536ul - 32ul;
+
+uint64_t resolve(uint64_t va) {
+    if (va < (1ul << 32)) return va + 4ul <= uint64_t(pc.s[26]) ? pc.heap_base + va : 0ul;
+    Quads header = Quads(pc.heap_base + kWindowHeader);
+    const uint64_t base = header.v[0], size = header.v[1], table = header.v[2];
+    if (table == 0ul || va < base || va - base >= size) return 0ul;
+    return va + Quads(table).v[uint((va - base) >> 16)];
+}
+
+void main() {
+    const uint t = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
+    const uint64_t slot = uint64_t(pc.s[24]) | (uint64_t(pc.s[25]) << 32);
+    Words words = Words(slot);
+    Quads quads = Quads(slot);
+    if (pc.s[29] == 1u) {
+        if (t == 0u && group == 0u) words.v[0] = 0x32414343u;  // "CCA2"
+        return;
+    }
+    const bool after = pc.s[29] == 2u;
+    if (group == 0u && t == 0u && !after) {
+        quads.v[0x10u / 8u] = pc.heap_base;
+        quads.v[0x18u / 8u] = pc.code_base;
+    }
+    if (group >= words.v[1]) return;
+    const uint64_t va = quads.v[(0x100u + group * 16u) / 8u];
+    const uint bytes = words.v[(0x100u + group * 16u + 8u) / 4u];
+    const uint offset = words.v[(0x100u + group * 16u + 12u) / 4u] + (after ? words.v[2] : 0u);
+    const uint first = (0x1000u + offset) / 4u;
+    for (uint k = t; k < bytes / 4u; k += 256u) {
+        const uint64_t at = resolve(va + uint64_t(k) * 4ul);
+        words.v[first + k] = at != 0ul ? Words(at).v[0] : 0u;
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "pl6-panel"
+description = "PROJECT L6 panel: start and watch the long jobs (translation, precompile, game runs)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.88"
+
+[[bin]]
+name = "pl6-panel"
+path = "src/main.rs"
+
+[dependencies]
+pl6-env.workspace = true
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow"] }
+sysinfo = { version = "=0.38.0", default-features = false, features = ["system", "disk"] }
+serde.workspace = true
+serde_json.workspace = true
+libloading = "=0.8.9"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Performance", "Win32_UI_WindowsAndMessaging"] }

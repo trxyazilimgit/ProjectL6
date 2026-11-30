@@ -1,0 +1,12 @@
+[package]
+name = "pl6-env"
+description = "PROJECT L6: the translator's single read point for environment switches (names from runtime/pl6_switches.h)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[lints]
+workspace = true

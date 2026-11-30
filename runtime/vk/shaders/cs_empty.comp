@@ -1,0 +1,7 @@
+#version 460
+// The stand-in for a FidelityFX FSPX compute program with no translation (d3d12/vk/device_vk.cpp, PROJECTL6_FSPX_STUB):
+// a pipeline that does nothing, so CreateComputePipelineState hands the DLL a PSO instead of a null it dereferences
+// (run 45: amd_fidelityfx_upscaler_xbox.dll+0x65ff read 0x10 after its program 12 had no translation). The push
+// constants are the translated modules' (s0..s31, heap base, code base); nothing reads them.
+layout(local_size_x = 1) in;
+void main() {}

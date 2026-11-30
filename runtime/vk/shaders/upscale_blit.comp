@@ -1,0 +1,52 @@
+// PROJECTL6_UPSCALE_STANDIN (vulkan_upscale_blit.h): the stand-in for the title's FidelityFX upscale (ffx_hook.h). The colour
+// input's render rectangle [0, src_size) is stretched bilinearly over the output's [0, dst_size), with a half-texel
+// inset (sample positions are clamped to texel centres, so no texel outside the rectangle is read), no history, and
+// written as packed RGB9E5 (DXGI R9G9B9E5_SHAREDEXP: R bits 0-8, G 9-17, B 18-26, exponent 27-31, bias 15) into the
+// R32_UINT image that holds the title's R9G9B9E5 output target (PROJECTL6_E5_RENDER_TARGET). upscale_blit_spv.h is this
+// file compiled with `glslc --target-env=vulkan1.1 -O -mfmt=c upscale_blit.comp -o upscale_blit.inc`; keep them together.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D src_image;
+layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D dst_image;
+
+layout(push_constant) uniform Push {
+    uvec2 src_size;  // the render rectangle in the colour input, in texels
+    uvec2 dst_size;  // the output rectangle, in texels
+} pc;
+
+// RGB9E5 as D3D's float -> shared-exponent conversion does it: negatives and NaN to 0, clamped to the largest value.
+uint pack_rgb9e5(vec3 c) {
+    const float max_value = 65408.0;  // (511 / 512) * 2^16, the largest RGB9E5 value
+    c = mix(c, vec3(0.0), isnan(c));
+    c = clamp(c, vec3(0.0), vec3(max_value));
+    const float m = max(c.r, max(c.g, c.b));
+    int e = (m > 0.0 ? max(-16, int(floor(log2(m)))) : -16) + 1 + 15;
+    float scale = exp2(float(e - 15 - 9));
+    if (uint(floor(m / scale + 0.5)) == 512u) {
+        scale *= 2.0;
+        e += 1;
+    }
+    const uvec3 v = min(uvec3(floor(c / scale + 0.5)), uvec3(511u));
+    return v.r | (v.g << 9) | (v.b << 18) | (uint(e) << 27);
+}
+
+void main() {
+    const uvec2 at = gl_GlobalInvocationID.xy;
+    if (at.x >= pc.dst_size.x || at.y >= pc.dst_size.y || pc.src_size.x == 0u || pc.src_size.y == 0u) return;
+    const vec2 src = vec2(pc.src_size);
+    // The output texel centre in source texels, then clamped to the first and last texel centres (the inset).
+    vec2 p = (vec2(at) + 0.5) * src / vec2(pc.dst_size) - 0.5;
+    p = clamp(p, vec2(0.0), src - 1.0);
+    const ivec2 i0 = ivec2(floor(p));
+    const ivec2 i1 = min(i0 + 1, ivec2(pc.src_size) - 1);
+    const vec2 f = p - vec2(i0);
+    const vec3 a = texelFetch(src_image, i0, 0).rgb;
+    const vec3 b = texelFetch(src_image, ivec2(i1.x, i0.y), 0).rgb;
+    const vec3 c = texelFetch(src_image, ivec2(i0.x, i1.y), 0).rgb;
+    const vec3 d = texelFetch(src_image, i1, 0).rgb;
+    const vec3 colour = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    imageStore(dst_image, ivec2(at), uvec4(pack_rgb9e5(colour), 0u, 0u, 0u));
+}

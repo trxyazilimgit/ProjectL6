@@ -1,0 +1,14 @@
+[package]
+name = "llvm-mc"
+description = "Runs LLVM's llvm-mc disassembler on single gfx10 instructions"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pl6-env.workspace = true
+
+[lints]
+workspace = true

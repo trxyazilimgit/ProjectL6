@@ -1,0 +1,97 @@
+# PROJECT L6 .gitignore
+#
+# Rule one: nothing from the title, and nothing made from it, is ever committed: no game files, no extracted
+# assets, no translated shaders, no pipeline caches, no captures, logs or frame dumps of a run.
+
+# ---- machine-local: this PC's paths, dependency copies, data, install ----
+/local/
+/data/
+/install/
+
+# ---- title data and anything derived from it ----
+reports/
+work/
+carve/
+scratch/
+*.xvd
+*.msixvc
+*.xct
+*.dxbc
+*.dxil
+*.fssm
+*.spv
+*.spvasm
+*.dds
+*.ktx
+*.ktx2
+*.bk2
+*.obj
+*.glb
+*.gltf
+*.fbx
+*.ogg
+*.wav
+*.mp4
+*.awc
+
+# run output: logs, traces, frame and compute captures, crash dumps, pipeline caches
+*.log
+play.log*
+*.jsonl
+*.dmp
+*.mdmp
+*.pso
+*.vkpc
+pipeline_cache*.bin
+used_order.txt
+ingame_compiled.txt
+fd[0-9]*/
+capture*/
+*.rdc
+
+# ---- third-party SDKs that are never committed (DLSS and others) ----
+/sdk/
+**/dlss_sdk/
+nvngx_*.dll
+
+# ---- build output ----
+build/
+build-*/
+build_*/
+out/
+target/
+bin/
+obj/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.idb
+*.ipch
+*.pch
+*.o
+*.a
+
+# ---- editors, tools and the OS ----
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.swp
+*~
+*.bak
+*.bak_*
+*.orig
+*.rej
+Thumbs.db
+desktop.ini
+.DS_Store
+.codegraph/
+graphify-out/
+.claude/settings.local.json

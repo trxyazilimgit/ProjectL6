@@ -1,0 +1,77 @@
+#version 460
+// PROJECTL6_CS_CAPTURE (d3d12/vk/device_vk.cpp, console_cs_capture_slot): recorded right before a captured dispatch
+// (after the barriers the title put before it), with a copy of that dispatch's user data. It copies into a
+// host-visible slot what the dispatch will read: the descriptor table (256 bytes: 16 V#s, at the VA in s[30], which
+// the runtime takes from the user-data register PROJECTL6_CS_CAPTURE_TABLE names, 5 by default), each V#'s extent
+// (stride * records, or records bytes for a raw V#) up to s[31] words, and for an indirect dispatch 64 bytes of its
+// argument records. s[29] = 2 is the same copy right after the dispatch, into the slot's second half (V#s only;
+// PROJECTL6_CS_CAPTURE_AFTER); s[29] = 1 (after a barrier) marks the slot done. Dispatched as 17 workgroups: 0 the
+// table, arguments and addresses, 1..16 one V# each. Console VAs below 4 GiB are arena offsets (bounded by the arena's
+// size, s[26]); above, the title window's page table resolves them (a page not imported reads the window's scratch
+// page); 0 when neither.
+// s[24..25]: the slot's device address; s[27..28]: the argument records' console VA (0: a direct dispatch).
+// Slot: +0 done mark, +0x8 the 16 V#s' resolved base addresses, +0x88 heap_base, +0x90 code_base, +0x98 the
+// arguments' resolved address, +0x100 the table, +0x200 the arguments, +0x400 + i * 4 * s[31] V# i's bytes before the
+// dispatch, + 16 * 4 * s[31] the same after it.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 256) in;
+layout(push_constant) uniform UserData {
+    uint s[32];
+    uint64_t heap_base;
+    uint64_t code_base;
+} pc;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Quads { uint64_t v[]; };
+
+const uint64_t kWindowHeader = 65536ul - 32ul;
+
+uint64_t resolve(uint64_t va) {
+    if (va < (1ul << 32)) return va + 4ul <= uint64_t(pc.s[26]) ? pc.heap_base + va : 0ul;
+    Quads header = Quads(pc.heap_base + kWindowHeader);
+    const uint64_t base = header.v[0], size = header.v[1], table = header.v[2];
+    if (table == 0ul || va < base || va - base >= size) return 0ul;
+    return va + Quads(table).v[uint((va - base) >> 16)];
+}
+uint read_word(uint64_t va) {
+    const uint64_t at = va != 0ul ? resolve(va) : 0ul;
+    return at != 0ul ? Words(at).v[0] : 0u;
+}
+
+void main() {
+    const uint t = gl_LocalInvocationID.x, group = gl_WorkGroupID.x;
+    const uint64_t out_address = uint64_t(pc.s[24]) | (uint64_t(pc.s[25]) << 32);
+    Words out_words = Words(out_address);
+    Quads out_quads = Quads(out_address);
+    if (pc.s[29] == 1u) {  // the last dispatch, after a barrier: the slot is complete
+        if (t == 0u && group == 0u) out_words.v[0] = 0x50414343u;  // "CCAP"
+        return;
+    }
+    const bool after = pc.s[29] == 2u;
+    const uint64_t table = uint64_t(pc.s[30]);
+    const uint cap = pc.s[31];  // words per V#
+    const uint64_t args = uint64_t(pc.s[27]) | (uint64_t(pc.s[28]) << 32);
+    if (group == 0u) {
+        if (after) return;
+        if (t < 64u) out_words.v[0x100u / 4u + t] = table != 0ul ? read_word(table + uint64_t(t) * 4ul) : 0u;
+        if (t < 16u) out_words.v[0x200u / 4u + t] = args != 0ul ? read_word(args + uint64_t(t) * 4ul) : 0u;
+        if (t == 0u) {
+            out_quads.v[0x88u / 8u] = pc.heap_base;
+            out_quads.v[0x90u / 8u] = pc.code_base;
+            out_quads.v[0x98u / 8u] = args != 0ul ? resolve(args) : 0ul;
+        }
+        return;
+    }
+    const uint i = group - 1u;
+    const uint w0 = table != 0ul ? read_word(table + uint64_t(i) * 16ul) : 0u;
+    const uint w1 = table != 0ul ? read_word(table + uint64_t(i) * 16ul + 4ul) : 0u;
+    const uint w2 = table != 0ul ? read_word(table + uint64_t(i) * 16ul + 8ul) : 0u;
+    const uint64_t base = uint64_t(w0) | (uint64_t(w1 & 0xffffu) << 32);
+    const uint stride = (w1 >> 16) & 0x3fffu;
+    const uint64_t bytes = stride != 0u ? uint64_t(stride) * uint64_t(w2) : uint64_t(w2);
+    const uint words = uint(min((bytes + 3ul) / 4ul, uint64_t(cap)));
+    if (t == 0u && !after) out_quads.v[1u + i] = base != 0ul ? resolve(base) : 0ul;
+    const uint first = 0x400u / 4u + (after ? 16u * cap : 0u) + i * cap;
+    for (uint k = t; k < words; k += 256u)
+        out_words.v[first + k] = base != 0ul ? read_word(base + uint64_t(k) * 4ul) : 0u;
+}

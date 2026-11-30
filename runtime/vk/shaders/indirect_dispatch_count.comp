@@ -1,0 +1,95 @@
+// Clamp a GPU-written D3D12 ExecuteIndirect DISPATCH count without reading it on the CPU.
+// Each record is a VkDispatchIndirectCommand (three uints); disabled records are zero.
+// flags bit 0: a count buffer is present (otherwise every record up to `records` is enabled).
+// flags bit 1 (PROJECTL6_INDIRECT_EMPTY_IMPOSSIBLE, on by default): a record that cannot be real work becomes an empty
+// dispatch (0, 0, 0): X above max_x, Y above max_y, Z above max_z, or X * Y * Z above max_groups (0: no total cap).
+// The console runs the same record as it is, so a record past those limits would hang its GPU too; it is a slot the
+// title's GPU pass never filled for this use (run 97: lib_cs_01462's records ffff0000 ffff0001 00000260). Each such
+// record's raw words go to the log (word 0 counts them, then 64 entries of x, y, z, tag) for the CPU to report;
+// words 257 + tag keep each pipeline's largest X * Y * Z that ran; words 4353 + tag * 24 its window statistics (20: records emptied, 21..23: the first emptied record's raw words).
+// Without bit 1 each count is clamped to its limit instead (the old behaviour: a garbage record then runs up to
+// max_x * max_y * max_z groups).
+#version 460
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer WordsIn {
+    uint data[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer WordsOut {
+    uint data[];
+};
+layout(push_constant) uniform Params {
+    WordsIn arguments;
+    WordsIn count;
+    WordsOut output_words;
+    uint stride_words;
+    uint first_record;
+    uint records;
+    uint flags;
+    WordsOut log_words;
+    uint max_x;
+    uint max_y;
+    uint max_z;
+    uint max_groups;
+    uint tag;
+} p;
+void main() {
+    const uint local_record = gl_GlobalInvocationID.x;
+    if (local_record >= p.records) return;
+    const uint target = local_record * 3u;
+    const bool counted = (p.flags & 1u) != 0u;
+    uint x = 0u, y = 0u, z = 0u;
+    if (!counted || p.first_record + local_record < p.count.data[0]) {
+        const uint source = local_record * p.stride_words;
+        x = p.arguments.data[source];
+        y = p.arguments.data[source + 1u];
+        z = p.arguments.data[source + 2u];
+        if ((p.flags & 2u) != 0u) {
+            uint high, low, high2, groups;
+            umulExtended(x, y, high, low);
+            umulExtended(low, z, high2, groups);
+            const bool impossible = x > p.max_x || y > p.max_y || z > p.max_z || high != 0u || high2 != 0u ||
+                                    (p.max_groups != 0u && groups > p.max_groups);
+            // Per pipeline (tag), the most groups of a record that ran: what a lower max_groups would cut.
+            if (!impossible && p.tag < 4096u && groups != 0u) atomicMax(p.log_words.data[257u + p.tag], groups);
+            // Per pipeline, the records that ran since the CPU last read them (every 5 s): count, sum, min, max of
+            // X * Y * Z and a log2 histogram (bucket 0: zero groups, bucket b: 2^(b-1) .. 2^b - 1, the last open).
+            if (!impossible && p.tag < 4096u) {
+                const uint at = 4353u + p.tag * 24u;
+                atomicAdd(p.log_words.data[at], 1u);
+                atomicAdd(p.log_words.data[at + 1u], groups);
+                atomicMin(p.log_words.data[at + 2u], groups);
+                atomicMax(p.log_words.data[at + 3u], groups);
+                const uint bucket = groups == 0u ? 0u : min(uint(findMSB(groups)) + 1u, 15u);
+                atomicAdd(p.log_words.data[at + 4u + bucket], 1u);
+            }
+            if (impossible) {
+                if (p.tag < 4096u) {
+                    const uint at = 4353u + p.tag * 24u;
+                    if (atomicAdd(p.log_words.data[at + 20u], 1u) == 0u) {
+                        p.log_words.data[at + 21u] = x;
+                        p.log_words.data[at + 22u] = y;
+                        p.log_words.data[at + 23u] = z;
+                    }
+                }
+                const uint n = atomicAdd(p.log_words.data[0], 1u);
+                if (n < 64u) {
+                    p.log_words.data[1u + n * 4u] = x;
+                    p.log_words.data[2u + n * 4u] = y;
+                    p.log_words.data[3u + n * 4u] = z;
+                    p.log_words.data[4u + n * 4u] = p.tag;
+                }
+                x = 0u;
+                y = 0u;
+                z = 0u;
+            }
+        } else {
+            x = min(x, p.max_x);
+            y = min(y, p.max_y);
+            z = min(z, p.max_z);
+        }
+    }
+    p.output_words.data[target] = x;
+    p.output_words.data[target + 1u] = y;
+    p.output_words.data[target + 2u] = z;
+}

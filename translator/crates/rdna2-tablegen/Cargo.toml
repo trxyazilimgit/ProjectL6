@@ -1,0 +1,16 @@
+[package]
+name = "rdna2-tablegen"
+description = "Generates rdna2-decode's opcode tables by probing LLVM's llvm-mc (development tool)"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+llvm-mc = { path = "../llvm-mc" }
+
+[lints]
+workspace = true

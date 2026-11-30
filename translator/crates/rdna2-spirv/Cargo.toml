@@ -1,0 +1,17 @@
+[package]
+name = "rdna2-spirv"
+description = "RDNA2 to SPIR-V translation (port of tools/rdna2spirv.py, in progress)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pl6-env.workspace = true
+fancy-regex.workspace = true
+indexmap.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

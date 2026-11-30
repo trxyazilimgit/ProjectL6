@@ -1,0 +1,25 @@
+[package]
+name = "shader-recompiler"
+description = "ProjectL6's shader pipeline: unpack the title's pipeline library, decode, translate, validate and install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "shader-recompiler"
+path = "src/main.rs"
+
+[dependencies]
+pl6-env.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+llvm-mc.workspace = true
+rdna2-decode.workspace = true
+rdna2-spirv.workspace = true
+fancy-regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

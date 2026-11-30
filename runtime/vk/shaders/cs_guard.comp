@@ -1,0 +1,83 @@
+#version 460
+// The GPU-side hang guard for lib_cs_03138 / lib_cs_03141 (d3d12/vk/device_vk.cpp, CsGuard). Runs right before
+// the guarded dispatch with the title's root arguments plus four words of its own, reads at execution time what
+// the guarded shader will loop on, and writes the VkDispatchIndirectCommand the real dispatch then runs from:
+// the title's group counts, or 0 groups when the shader would loop forever. s[24..26]: the group counts; s[27]:
+// the kind (1: 03138, 2: 03141, 3: 03146); s[28..29]: the slot's device address; s[30..31]: a counter of the zeroed
+// dispatches.
+// Kind 3 (PROJECTL6_CS_GUARD_COPY=1): lib_cs_03146 (twin 03117), the heap compaction the title runs through
+// ExecuteIndirect. s[24..25] is then its argument record's console VA (the group counts are GPU-written). Group g
+// copies (heap[(src - cb1[0x14]) & ~3] & 0xffffff) << cb1[0xc] bytes inside the heap V# (table +0x00) from the
+// offset pair cb0[g] (table +0x60), 1 KiB per loop round: a garbage block header is millions of rounds, a TDR.
+// Every group's size and both ends must lie in the heap buffer, else the dispatch runs 0 groups.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+layout(local_size_x = 1) in;
+layout(push_constant) uniform UserData {
+    uint s[32];
+    uint64_t heap_base;
+    uint64_t code_base;
+} pc;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Quads { uint64_t v[]; };
+
+const uint64_t kWindowHeader = 65536ul - 32ul;  // kTitleWindowHeader: {base, size, page table address}
+
+uint64_t resolve(uint64_t va) {
+    if (va < (1ul << 32)) return pc.heap_base + va;
+    Quads header = Quads(pc.heap_base + kWindowHeader);
+    const uint64_t base = header.v[0], size = header.v[1], table = header.v[2];
+    if (table == 0ul || va < base || va - base >= size) return 0ul;
+    return va + Quads(table).v[uint((va - base) >> 16)];
+}
+
+uint read_word(uint64_t va) {
+    const uint64_t at = resolve(va);
+    return at == 0ul ? 0u : Words(at).v[0];
+}
+
+uint64_t v_base(Words t, uint at) { return uint64_t(t.v[at]) | (uint64_t(t.v[at + 1u] & 0xffffu) << 32); }
+uint64_t v_bytes(Words t, uint at) { return uint64_t(t.v[at + 2u]) * uint64_t(max((t.v[at + 1u] >> 16) & 0x3fffu, 1u)); }
+
+void main() {
+    const uint table = pc.s[5];
+    const uint kind = pc.s[27];
+    bool run = table != 0u;
+    uint gx = pc.s[24], gy = pc.s[25], gz = pc.s[26];
+    if (kind == 3u) {
+        const uint64_t args = uint64_t(pc.s[24]) | (uint64_t(pc.s[25]) << 32);
+        gx = read_word(args);
+        gy = read_word(args + 4ul);
+        gz = read_word(args + 8ul);
+        if (run && gx != 0u && gy != 0u && gz != 0u) {
+            Words t = Words(pc.heap_base + uint64_t(table));
+            const uint64_t heap = v_base(t, 0u), heap_bytes = v_bytes(t, 0u);
+            const uint64_t cb0 = v_base(t, 0x60u / 4u), cb1 = v_base(t, 0x80u / 4u);
+            const uint shift = read_word(cb1 + 0xcul) & 31u, sub = read_word(cb1 + 0x14ul);
+            if (heap == 0ul || cb0 == 0ul || cb1 == 0ul || gx > 16384u || gy != 1u || gz != 1u) run = false;
+            for (uint g = 0u; run && g < gx; ++g) {
+                const uint src = read_word(cb0 + uint64_t(g) * 8ul), dst = read_word(cb0 + uint64_t(g) * 8ul + 4ul);
+                const uint64_t at = uint64_t((src - sub) & ~3u);
+                if (at + 8ul > heap_bytes) { run = false; break; }
+                const uint64_t size = uint64_t(read_word(heap + at) & 0xffffffu) << shift;
+                if (size > heap_bytes || uint64_t(src & ~3u) + size > heap_bytes ||
+                    uint64_t(dst & ~3u) + size > heap_bytes)
+                    run = false;
+            }
+        }
+    } else if (run) {
+        Words t = Words(pc.heap_base + uint64_t(table));
+        const uint at = kind == 1u ? 0x40u / 4u : 0x60u / 4u;
+        const uint64_t cb = uint64_t(t.v[at]) | (uint64_t(t.v[at + 1u] & 0xffffu) << 32);
+        if (cb == 0ul) run = false;
+        else if (kind == 1u) run = read_word(cb + 0x24ul) != 0u && read_word(cb + 0x28ul) != 0u;
+    }
+    Words slot = Words(uint64_t(pc.s[28]) | (uint64_t(pc.s[29]) << 32));
+    slot.v[0] = run ? gx : 0u;
+    slot.v[1] = run ? gy : 1u;
+    slot.v[2] = run ? gz : 1u;
+    if (!run) {
+        Words counter = Words(uint64_t(pc.s[30]) | (uint64_t(pc.s[31]) << 32));
+        atomicAdd(counter.v[0], 1u);
+    }
+}

@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["."]
+
+[package]
+name = "pl6"
+version = "0.1.0"
+edition = "2021"
+description = "PROJECT L6 tool: tree migration, TLS check, D3D12 stub generation"
+license = "GPL-3.0-or-later"
+publish = false
+
+# No dependencies: the tool must build offline and stay small.
+[dependencies]
+
+[profile.release]
+debug = "line-tables-only"

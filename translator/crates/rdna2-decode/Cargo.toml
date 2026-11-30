@@ -1,0 +1,13 @@
+[package]
+name = "rdna2-decode"
+description = "Native decoder for AMD RDNA2 (gfx10) machine code, with LLVM-syntax output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pl6-env.workspace = true
+
+[lints]
+workspace = true
